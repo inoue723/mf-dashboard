@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { createClient, type Client } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { backupDatabase } from "./backup";
+import { backupDatabase, pruneBackups } from "./backup";
 import type { Db } from "./index";
 import * as schema from "./schema/schema";
 
@@ -103,4 +103,56 @@ test("相対パス・存在しないフォルダ・通常ファイルを保存�
   await writeFile(file, "placeholder");
   await expect(backupDatabase(db, file)).rejects.toThrow("existing directory");
   expect(await readdir(directory)).toEqual([]);
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+const uuid = "00000000-0000-4000-8000-000000000000";
+const backupName = (at: string) => `moneyforward-${at.replaceAll(":", "-")}-${uuid}.db`;
+
+test("保持期間の境界より古いバックアップだけを削除する", async () => {
+  const now = new Date("2026-01-04T00:00:00.000Z");
+  const names = {
+    olderThanBoundary: backupName("2025-12-31T23:59:59.999Z"),
+    atBoundary: backupName("2026-01-01T00:00:00.000Z"),
+    recent: backupName("2026-01-03T12:00:00.000Z"),
+    evictedOld: `.${backupName("2025-12-30T00:00:00.000Z")}.icloud`,
+    evictedRecent: `.${backupName("2026-01-02T00:00:00.000Z")}.icloud`,
+  };
+  for (const name of Object.values(names)) await writeFile(join(directory, name), "");
+
+  const removed = await pruneBackups(directory, 3 * DAY, now);
+
+  expect(removed.toSorted()).toEqual(
+    [names.olderThanBoundary, names.evictedOld].map((name) => join(directory, name)).toSorted(),
+  );
+  expect((await readdir(directory)).toSorted()).toEqual(
+    [names.atBoundary, names.recent, names.evictedRecent].toSorted(),
+  );
+});
+
+test("命名規則に合わないファイルや作成途中のファイルは古くても削除しない", async () => {
+  const names = [
+    `.${backupName("2020-01-01T00:00:00.000Z")}.partial`,
+    backupName("2020-01-01T00:00:00.000Z").replace(".db", ".db-wal"),
+    "moneyforward.db",
+    "notes.txt",
+    `moneyforward-2020-01-01T00-00-00.000Z-not-a-uuid.db`,
+  ];
+  for (const name of names) await writeFile(join(directory, name), "");
+  await mkdir(join(directory, backupName("2020-01-02T00:00:00.000Z").replace(".db", "")));
+
+  expect(await pruneBackups(directory, 3 * DAY, new Date("2026-01-04T00:00:00.000Z"))).toEqual([]);
+  expect(await readdir(directory)).toHaveLength(names.length + 1);
+});
+
+test("作成直後のバックアップは削除しない", async () => {
+  const created = await backupDatabase(db, directory);
+  expect(await pruneBackups(directory, 3 * DAY)).toEqual([]);
+  expect(await readdir(directory)).toEqual([created.slice(directory.length + 1)]);
+});
+
+test("相対パスや正でない保持期間を拒否する", async () => {
+  await expect(pruneBackups("relative", 3 * DAY)).rejects.toThrow("absolute path");
+  await expect(pruneBackups(directory, 0)).rejects.toThrow("positive");
+  await expect(pruneBackups(directory, Number.NaN)).rejects.toThrow("positive");
 });

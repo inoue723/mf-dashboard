@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmod, copyFile, mkdtemp, open, rename, rm, stat } from "node:fs/promises";
+import { chmod, copyFile, mkdtemp, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -45,4 +45,33 @@ export async function backupDatabase(db: Db, directory: string): Promise<string>
     await rm(staging, { force: true });
     await rm(workspace, { recursive: true, force: true });
   }
+}
+
+// Also matches iCloud placeholders (".<name>.icloud") left when a file is evicted from local storage.
+const BACKUP_NAME =
+  /^\.?moneyforward-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2}\.\d{3})Z-[0-9a-f-]{36}\.db(\.icloud)?$/;
+
+/**
+ * Delete backups created before the retention window, judged by the timestamp in the file name
+ * because sync services may rewrite modification times. Unrelated files are never touched.
+ */
+export async function pruneBackups(
+  directory: string,
+  retentionMs: number,
+  now: Date = new Date(),
+): Promise<string[]> {
+  if (!isAbsolute(directory)) throw new Error("DB_BACKUP_DIR must be an absolute path");
+  if (!(retentionMs > 0)) throw new Error("Backup retention must be positive");
+  const cutoff = now.getTime() - retentionMs;
+  const removed: string[] = [];
+  for (const name of await readdir(directory)) {
+    const match = BACKUP_NAME.exec(name);
+    if (!match) continue;
+    const createdAt = Date.parse(`${match[1]}T${match[2]}:${match[3]}:${match[4]}Z`);
+    if (Number.isNaN(createdAt) || createdAt >= cutoff) continue;
+    const path = join(directory, name);
+    await rm(path);
+    removed.push(path);
+  }
+  return removed;
 }
