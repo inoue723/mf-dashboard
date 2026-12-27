@@ -28,9 +28,9 @@
     "lefthook": "2.1.17",
     "oxfmt": "0.72.0",
     "oxlint": "1.87.0",
-    "oxlint-tsgolint": "7.0.2004",
-    "tsx": "4.23.15",
-    "turbo": "2.11.9"
+    "oxlint-tsgolint": "7.0.2009",
+    "tsx": "4.23.16",
+    "turbo": "2.11.17"
   },
-  "packageManager": "pnpm@12.15.0"
+  "packageManager": "pnpm@12.31.0"
 }
