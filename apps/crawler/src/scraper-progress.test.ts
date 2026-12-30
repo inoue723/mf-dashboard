@@ -297,6 +297,34 @@ describe("scraper progress", () => {
     );
   });
 
+  test.each([
+    [403, "HTTP 403"],
+    [null, "応答なし"],
+  ])("一括更新の拒否を warning にし、取得を続行する: %s", async (status, expected) => {
+    const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
+      id: "run-a",
+      source: "test",
+      startedAt: "2026-07-01T00:00:00.000Z",
+    });
+    vi.mocked(clickRefreshButton).mockResolvedValue({
+      completed: false,
+      incompleteAccounts: [],
+      remainingCount: 0,
+      rejection: { status },
+    });
+
+    await scrapeAllGroups({} as Parameters<typeof scrapeAllGroups>[0], progress);
+
+    expect(progress.getState().timeline).toContainEqual(
+      expect.objectContaining({
+        step: "moneyforward_refresh",
+        status: "warning",
+        reason: { code: "unknown_error", message: expect.stringContaining(expected) },
+      }),
+    );
+    expect(getRegisteredAccounts).toHaveBeenCalled();
+  });
+
   test("refresh timeout を warning にし、未完了機関と group name を保持する", async () => {
     const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
       id: "run-a",

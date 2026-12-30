@@ -175,6 +175,8 @@ export interface RefreshResult {
   completed: boolean;
   incompleteAccounts: string[];
   remainingCount?: number;
+  /** Set when Money Forward did not accept the refresh request. status is null without a response. */
+  rejection?: { status: number | null };
 }
 
 // --- Scraped Data ---

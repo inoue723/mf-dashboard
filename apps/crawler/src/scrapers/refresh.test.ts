@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import { describe, expect, test, vi } from "vitest";
 import {
   clickBulkRefreshControl,
+  clickRefreshButton,
   BULK_REFRESH_SELECTOR,
   ADVERTISEMENT_CLOSE_SELECTOR,
   getMaxWaitMinutes,
@@ -152,7 +153,10 @@ describe("navigateToAccountsPage", () => {
 });
 
 describe("clickBulkRefreshControl", () => {
-  function createRefreshPage({ advertisement = false } = {}) {
+  function createRefreshPage({
+    advertisement = false,
+    responseStatus = 200 as number | null,
+  } = {}) {
     const close = {
       click: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
       first: vi.fn<() => unknown>(),
@@ -167,6 +171,25 @@ describe("clickBulkRefreshControl", () => {
     };
     const goto = vi.fn<() => Promise<null>>().mockResolvedValue(null);
     const remove = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const createResponse = (method: string, pathname: string) => ({
+      ok: () => responseStatus === 200,
+      request: () => ({ method: () => method }),
+      status: () => responseStatus,
+      url: () => `https://moneyforward.com${pathname}`,
+    });
+    type MockResponse = ReturnType<typeof createResponse>;
+    const waitForResponse = vi
+      .fn<(matches: (response: MockResponse) => boolean) => Promise<MockResponse>>()
+      .mockImplementation(async (matches) => {
+        const matched = [
+          createResponse("GET", "/aggregation_queue"),
+          createResponse("POST", "/aggregation_queue/account-a"),
+          createResponse("POST", "/aggregation_queue"),
+        ].filter(matches);
+        if (responseStatus === null) throw new Error("Timeout 30000ms exceeded.");
+        expect(matched).toHaveLength(1);
+        return matched[0]!;
+      });
     const page = {
       goto,
       locator: vi.fn<(selector: string) => unknown>((selector) => {
@@ -180,13 +203,14 @@ describe("clickBulkRefreshControl", () => {
           handler = callback;
         }),
       removeLocatorHandler: remove,
+      waitForResponse,
     } as unknown as Page;
     return { page, goto, close, refresh, remove };
   }
 
   test("広告がなくても通信の停止を待たず、表示された一括更新リンクを押す", async () => {
     const { page, goto, refresh, close, remove } = createRefreshPage();
-    await clickBulkRefreshControl(page);
+    await expect(clickBulkRefreshControl(page)).resolves.toEqual({ ok: true, status: 200 });
     expect(goto).toHaveBeenCalledWith("https://moneyforward.com/", {
       waitUntil: "domcontentloaded",
       timeout: 60000,
@@ -221,4 +245,21 @@ describe("clickBulkRefreshControl", () => {
     expect(refresh.click).not.toHaveBeenCalled();
     expect(remove).toHaveBeenCalledOnce();
   });
+
+  test.each([403, 500, null])(
+    "更新リクエストが拒否された場合は完了扱いにしない: %s",
+    async (responseStatus) => {
+      const { page, goto } = createRefreshPage({ responseStatus });
+      const onWaiting = vi.fn<() => void>();
+
+      await expect(clickRefreshButton(page, { onWaiting })).resolves.toEqual({
+        completed: false,
+        incompleteAccounts: [],
+        remainingCount: 0,
+        rejection: { status: responseStatus },
+      });
+      expect(goto).toHaveBeenCalledOnce();
+      expect(onWaiting).not.toHaveBeenCalled();
+    },
+  );
 });

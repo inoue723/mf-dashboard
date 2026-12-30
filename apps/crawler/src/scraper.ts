@@ -120,6 +120,16 @@ async function scrapeGlobalData(
           remainingCount: 0,
           incompleteAccounts: [],
         });
+      } else if (refreshResult.rejection) {
+        const { status } = refreshResult.rejection;
+        await progress.warnStep(
+          refreshStep,
+          {
+            code: "unknown_error",
+            message: `マネーフォワードが一括更新を受け付けませんでした（${status === null ? "応答なし" : `HTTP ${status}`}）。前回取得した残高を表示しています`,
+          },
+          { maxWaitMinutes: getMaxWaitMinutes(), remainingCount: 0, incompleteAccounts: [] },
+        );
       } else {
         await progress.warnStep(
           refreshStep,

@@ -7,10 +7,17 @@ const DEFAULT_MAX_WAIT_MINUTES = 20;
 const POLL_INTERVAL_MS = 30000; // 30 seconds
 const NAVIGATION_RETRY_DELAY_MS = 1000;
 const NAVIGATION_TIMEOUT_MS = 60000;
-export const BULK_REFRESH_SELECTOR = 'a.refresh[href="/aggregation_queue"]';
+const REFRESH_RESPONSE_TIMEOUT_MS = 30000;
+const BULK_REFRESH_PATH = "/aggregation_queue";
+export const BULK_REFRESH_SELECTOR = `a.refresh[href="${BULK_REFRESH_PATH}"]`;
 export const ADVERTISEMENT_CLOSE_SELECTOR = ".ab-in-app-message .ab-close-button";
 
-export async function clickBulkRefreshControl(page: Page): Promise<void> {
+export interface BulkRefreshResponse {
+  ok: boolean;
+  status: number | null;
+}
+
+export async function clickBulkRefreshControl(page: Page): Promise<BulkRefreshResponse> {
   const closeAdvertisement = page.locator(ADVERTISEMENT_CLOSE_SELECTOR).first();
   // Braze advertisements can arrive after navigation, including during click retries.
   await page.addLocatorHandler(closeAdvertisement, async (closeButton) => {
@@ -24,7 +31,19 @@ export async function clickBulkRefreshControl(page: Page): Promise<void> {
     });
     const refreshButton = page.locator(BULK_REFRESH_SELECTOR);
     await refreshButton.waitFor({ state: "visible", timeout: 15000 });
+    // The link sends an XHR and the page shows nothing when it is rejected, so a
+    // successful click alone does not prove that the refresh was accepted.
+    const responsePromise = page
+      .waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname === BULK_REFRESH_PATH,
+        { timeout: REFRESH_RESPONSE_TIMEOUT_MS },
+      )
+      .catch(() => null);
     await refreshButton.click({ timeout: 15000 });
+    const response = await responsePromise;
+    return { ok: response?.ok() ?? false, status: response?.status() ?? null };
   } finally {
     await page.removeLocatorHandler(closeAdvertisement);
   }
@@ -148,7 +167,16 @@ export async function clickRefreshButton(
   const pollIntervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
   debug("Looking for refresh button...");
 
-  await clickBulkRefreshControl(page);
+  const response = await clickBulkRefreshControl(page);
+  if (!response.ok) {
+    warn(`Money Forward did not accept the refresh request (HTTP ${response.status ?? "none"})`);
+    return {
+      completed: false,
+      incompleteAccounts: [],
+      remainingCount: 0,
+      rejection: { status: response.status },
+    };
+  }
 
   info("Refreshing accounts...");
 
